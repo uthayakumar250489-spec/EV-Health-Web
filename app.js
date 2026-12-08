@@ -1,222 +1,114 @@
 "use strict";
-(() => {
-  const $ = id => document.getElementById(id);
-  const rawURL = window.EV_CONFIG && window.EV_CONFIG.databaseURL;
-  const validURL = typeof rawURL === 'string' && /^https:\/\/[a-z0-9.-]+\.(?:firebasedatabase\.app|firebaseio\.com)\/?$/i.test(rawURL);
-  const dbURL = validURL ? rawURL.replace(/\/$/, '') + '/stations/EV-001/latest.json' : null;
-  const STORAGE = 'ev-health-guardian-pro-verified-v1';
-  const MAX_HISTORY = 500, MAX_GRAPH = 70, MAX_AGE = 12000;
-  const keys = [
-    ['temperature','temperatureChart','temperatureLast','°C','#ff9b58'],
-    ['voltage','voltageChart','voltageLast','V','#49c7ff'],
-    ['current','currentChart','currentLast','mA','#ad8bff'],
-    ['power','powerChart','powerLast','mW','#54e1a3']
-  ];
-  let history = [], running = true, simulation = false, simulationFault = false;
-  let latest = null, realLatest = null, lastFetchTime = 0, inFlight = false;
-  let graphAnim = null, graphAnimStart = 0;
-  try {
-    const parsed = JSON.parse(localStorage.getItem(STORAGE) || '[]');
-    if (Array.isArray(parsed)) history = parsed.filter(validReading).sort((a,b)=>a.timestamp-b.timestamp).slice(-MAX_HISTORY);
-  } catch (_) { history = []; }
-  const toTime = t => new Date(t).toLocaleTimeString();
-  const num = n => typeof n === 'number' && Number.isFinite(n) ? n.toFixed(2) : '—';
-  function validReading(d) {
-    if (!d || typeof d !== 'object' || !Number.isFinite(d.timestamp) || d.timestamp <= 0) return false;
-    if (!['NORMAL','ABNORMAL'].includes(d.status)) return false;
-    return keys.every(([key]) => typeof d[key] === 'number' && Number.isFinite(d[key]));
+(()=>{
+ const db=window.EV_CONFIG?.databaseURL?.replace(/\/$/,"");
+ const base=db+'/stations/EV-001';
+ const el=id=>document.getElementById(id);let token=null,operatorEmail='',apiKey='',expiresAt=0;
+ let mode='cloud',latest=null,sim=null,cloudAt=0,port=null,reader=null,usbActive=false,buf='',history=[],lastCmd='';
+ const metrics=['temperature','voltage','current','power'];const colors=['#fb923c','#38bdf8','#a78bfa','#4ade80'];
+ function note(t){el('message').textContent=t;}
+ function status(id,s){const v=String(s||'UNKNOWN').toUpperCase();el(id).textContent=v;el(id).className=v==='NORMAL'?'normal':v==='ABNORMAL'?'abnormal':'';}
+ function connection(online,fault){el('connection').textContent=online?(fault?'LIVE · FAULT':'LIVE · HEALTHY'):'OFFLINE / STALE';el('connection').className=online?'online':'offline';}
+ function render(d,{simulated=false,usb=false}={}){
+  latest=d;const timestamp=+d.timestamp,validAge=Date.now()-timestamp;
+  for(const k of metrics){const n=Number(d[k]);el(k).textContent=Number.isFinite(n)?n.toFixed(2):'—';}
+  status('hardware',d.status);status('ai',simulated?'SIMULATED':usb?'UNAVAILABLE':d.aiStatus);
+  el('aiNote').textContent=simulated?'SIMULATION ONLY — not a real AI prediction':usb?'AI is available only through Java / Firebase':'Actual Java Weka Random Forest prediction';
+  const fresh=simulated||(validAge>=0&&validAge<12000&&(usb?usbActive:Date.now()-cloudAt<12000));
+  const fault=d.status==='ABNORMAL'||d.aiStatus==='ABNORMAL';connection(fresh,fault);
+  el('updated').textContent=(simulated?'Simulated at: ':'Last sensor update: ')+new Date(timestamp).toLocaleString();
+  const a=el('alert');a.className='alert '+(simulated?'sim':!fresh?'':fault?'abnormal':'normal');
+  a.textContent=simulated?(fault?'SIMULATED FAULT — only a presentation test, not actual hardware':'SIMULATION RECOVERED — hardware unchanged'):!fresh?'No fresh sensor data. Check the laptop Java WebAgent and ESP32 connection.':fault?'⚠ ABNORMAL — actual hardware or AI anomaly detected':'✓ NORMAL | No anomaly detected';
+  if(!simulated&&!usb&&(!history.length||history.at(-1).timestamp!==timestamp)){
+    history.push({...d,simulated:false});history.sort((a,b)=>a.timestamp-b.timestamp);
+    if(history.length>100)history.shift();draw();
   }
-  function saveHistory(){
-    try { localStorage.setItem(STORAGE, JSON.stringify(history)); } catch (_) { /* Storage disabled: graphs still work in memory */ }
+ }
+ function draw(){for(let n=0;n<4;n++){
+  const k=metrics[n],canvas=el(k+'Chart'),c=canvas.getContext('2d');const w=Math.max(280,canvas.clientWidth),h=Math.max(160,canvas.clientHeight),scale=devicePixelRatio||1;
+  canvas.width=w*scale;canvas.height=h*scale;c.setTransform(scale,0,0,scale,0,0);c.clearRect(0,0,w,h);
+  let samples=history.filter(d=>Number.isFinite(Number(d[k])));const end=samples.at(-1);el(k+'Last').textContent=end?Number(end[k]).toFixed(2)+[' °C',' V',' mA',' mW'][n]:'—';
+  let min=samples.length?Math.min(...samples.map(x=>+x[k])):0,max=samples.length?Math.max(...samples.map(x=>+x[k])):1;const pad=Math.max((max-min)*.3,Math.max(Math.abs(max),1)*.05);min-=pad;max+=pad;
+  const L=49,T=12,R=12,B=18,G=w-L-R,H=h-T-B;c.font='10px Segoe UI';c.fillStyle='#a4b9d5';c.strokeStyle='#314760';c.lineWidth=1;
+  for(let i=0;i<4;i++){let y=T+H*i/3;c.beginPath();c.moveTo(L,y);c.lineTo(w-R,y);c.stroke();c.fillText((max-i*(max-min)/3).toFixed(2),2,y+3);}
+  const pts=samples.map((d,i)=>({x:L+(samples.length===1?0.5:i/(samples.length-1))*G,y:T+(max-Number(d[k]))/(max-min)*H}));
+  if(pts.length>1){
+    const fill=c.createLinearGradient(0,T,0,T+H);fill.addColorStop(0,colors[n]+"32");fill.addColorStop(1,colors[n]+"03");
+    c.beginPath();c.moveTo(pts[0].x,T+H);c.lineTo(pts[0].x,pts[0].y);
+    pts.slice(1).forEach(pt=>c.lineTo(pt.x,pt.y));c.lineTo(pts.at(-1).x,T+H);c.closePath();c.fillStyle=fill;c.fill();
+    c.strokeStyle=colors[n];c.lineWidth=2.5;c.lineJoin="round";c.beginPath();
+    pts.forEach((pt,i)=>i?c.lineTo(pt.x,pt.y):c.moveTo(pt.x,pt.y));c.stroke();
   }
-  function addReading(d){
-    if (!validReading(d)) return false;
-    if (history.some(x => x.timestamp === d.timestamp)) return false;
-    history.push(d);
-    history.sort((a,b) => a.timestamp-b.timestamp);
-    if (history.length > MAX_HISTORY) history.splice(0,history.length-MAX_HISTORY);
-    saveHistory();
-    return true;
-  }
-  const note = (message, kind='info') => { $('notice').textContent=message; $('notice').className='banner '+kind; };
-  function classify(el,value){
-    const label = value === 'NORMAL' ? 'NORMAL' : value === 'ABNORMAL' ? 'ABNORMAL' : value === 'SIMULATED ABNORMAL' ? 'SIMULATED FAULT' : 'UNKNOWN';
-    el.textContent = label;
-    el.className = 'classification '+(value === 'NORMAL' ? 'normal' : value === 'ABNORMAL' ? 'abnormal' : value === 'SIMULATED ABNORMAL' ? 'simulated' : '');
-  }
-  function display(d){
-    keys.forEach(([key,,label,unit])=>{
-      $(key).textContent=num(d[key]);
-      $(label).textContent=num(d[key])+' '+unit;
-    });
-    classify($('hardware'),d.status);classify($('ai'),d.aiStatus);
-    $('updated').textContent='Last sensor update: '+new Date(d.timestamp).toLocaleString();
-  }
-  function pulseState(text,cls){$('connection').textContent=text;$('pulse').className='pulse '+cls;}
-  function updateState(){
-    if (simulation) {
-      pulseState(simulationFault?'SIMULATION · FAULT':'SIMULATION · NORMAL',simulationFault?'fault':'live');
-      $('age').textContent='SIMULATED'; $('source').textContent='LOCAL SIMULATION';
-      $('sourceText').textContent='No real hardware or email actions';
-      $('alert').className='alert simulated';$('alertText').textContent=simulationFault
-        ? 'SIMULATED FAULT — browser display only. No hardware, Firebase or email event was triggered.'
-        : 'SIMULATED RECOVERY — browser display only. No hardware, Firebase or email event was triggered.';
-      return;
+  if(pts.length){const last=pts.at(-1);c.beginPath();c.fillStyle=colors[n];c.arc(last.x,last.y,4,0,Math.PI*2);c.fill();}
+  c.textAlign="left";c.font="10px Segoe UI";c.fillStyle="#8195b1";
+  if(samples.length){const first=new Date(samples[0].timestamp).toLocaleTimeString(),last=new Date(samples.at(-1).timestamp).toLocaleTimeString();c.fillText(first,L,h-3);c.textAlign="right";c.fillText(last,w-R,h-3);}
+  
+ }}
+ async function get(path,auth=false){const u=base+path+'.json'+(auth?'?auth='+encodeURIComponent(token):'?t='+Date.now());const r=await fetch(u,{cache:'no-store'});if(!r.ok)throw Error('Firebase HTTP '+r.status);return r.json();}
+ async function put(path,value){if(!token)throw Error('Sign in required');const r=await fetch(base+path+'.json?auth='+encodeURIComponent(token),{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(value)});if(!r.ok)throw Error('Firebase write HTTP '+r.status);return r.json();}
+ function authenticated(){return token&&Date.now()<expiresAt-60000;}
+ function applyControlState(s){if(!s||typeof s!=='object')return;el('mailState').textContent=s.mailStatus?'Email notifications: '+s.mailStatus:'Email notifications: pending';el('ownerState').textContent='Java WebAgent: '+(s.agentOnline&&Date.now()-Number(s.lastHeartbeat)<12000?'CONNECTED':'OFFLINE')+' · Monitoring: '+(s.monitoring?'RUNNING':'STOPPED')+(s.message?' · '+s.message:'');
+ if(lastCmd&&s.lastCommandId===lastCmd){note('Command result: '+(s.message||'Processed'));lastCmd='';}
+ }
+ let historyLoaded=false;
+ async function hydrateHistory(){
+  if(historyLoaded)return;
+  try{
+    const data=await get('/history');
+    if(data&&typeof data==='object'){
+      const rows=Object.values(data).filter(x=>x&&Number.isFinite(Number(x.timestamp))).map(x=>({...x,timestamp:Number(x.timestamp),temperature:Number(x.temperature),voltage:Number(x.voltage),current:Number(x.current),power:Number(x.power)})).filter(x=>metrics.every(k=>Number.isFinite(x[k])));
+      const combined=[...rows,...history].sort((a,b)=>a.timestamp-b.timestamp),seen=new Set();
+      history=combined.filter(x=>{if(seen.has(x.timestamp))return false;seen.add(x.timestamp);return true;}).slice(-100);
+      draw();
     }
-    $('source').textContent='FIREBASE / JAVA RMI'; $('sourceText').textContent='Actual published readings';
-    if (!running) {
-      pulseState('VIEW PAUSED','offline');$('age').textContent='PAUSED';$('alert').className='alert offline';
-      $('alertText').textContent='Live website view paused. Java monitoring and email alerts are unaffected.';return;
-    }
-    if (!latest) {
-      pulseState('WAITING FOR DATA','offline');$('age').textContent='—';$('alert').className='alert offline';
-      $('alertText').textContent='No verified live sensor readings yet. Start Java Dashboard and CloudPublisher on your laptop.';return;
-    }
-    const age=Date.now()-latest.timestamp;
-    const isFresh=Number.isFinite(age)&&age>=0&&age<MAX_AGE&&Date.now()-lastFetchTime<MAX_AGE;
-    const fault=latest.status==='ABNORMAL'||latest.aiStatus==='ABNORMAL';
-    $('age').textContent=age>=0?(Math.floor(age/1000)+'s ago'):'CLOCK ERROR';
-    pulseState(isFresh?(fault?'LIVE · FAULT':'LIVE · HEALTHY'):'OFFLINE / STALE',isFresh?(fault?'fault':'live'):'offline');
-    $('alert').className='alert '+(!isFresh?'offline':fault?'fault':'');
-    $('alertText').textContent=!isFresh?
-      'Last values are historical, not live. Check ESP32 USB, Java Dashboard and CloudPublisher.':
-      fault?'FAULT DETECTED — actual hardware or Java AI classification is ABNORMAL.':
-      'NORMAL | Live readings received. No anomaly detected in the latest measurement.';
-  }
-  async function poll(){
-    if (!running||simulation||inFlight) return;
-    if (!dbURL){note('Firebase URL is not configured. Check config.js.','warn');updateState();return;}
-    inFlight=true;
-    try {
-      const controller = new AbortController();
-      const timeout=setTimeout(()=>controller.abort(),9000);
-      let response;
-      try { response=await fetch(dbURL+'?t='+Date.now(),{cache:'no-store',signal:controller.signal}); }
-      finally { clearTimeout(timeout); }
-      if (!response.ok) throw new Error('Firebase HTTP '+response.status);
-      const original=await response.json();
-      if (!original||typeof original!=='object') throw new Error('No cloud readings available');
-      const d={timestamp:Number(original.timestamp),status:original.status,aiStatus:original.aiStatus};
-      for(const [key] of keys) d[key]=Number(original[key]);
-      if(!validReading(d)) throw new Error('Cloud reading invalid or incomplete');
-      if(!running||simulation)return;
-      latest=d;realLatest=d;lastFetchTime=Date.now();
-      if(addReading(d)) animateCharts();
-      display(d);note('');
-    } catch(e) {
-      if(running&&!simulation)note('Cloud connection: '+e.message+'. Live charts use verified readings saved in this browser.','warn');
-    } finally {inFlight=false;updateState();}
-  }
-  function timeGrid(ctx,x,y,width){
-    ctx.strokeStyle='#32445d';ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(x+width,y);ctx.stroke();
-  }
-  function chartSeries(){
-    if(simulation && latest){return [latest];}
-    return history.slice(-MAX_GRAPH);
-  }
-  function drawChart(key,canvasId,labelId,unit,color,progress=1){
-    const canvas=$(canvasId),ctx=canvas.getContext('2d');if(!ctx)return;
-    const rect=canvas.getBoundingClientRect();const w=Math.max(230,rect.width),h=Math.max(155,rect.height);
-    const dpr=Math.min(window.devicePixelRatio||1,2);
-    canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr);ctx.setTransform(dpr,0,0,dpr,0,0);
-    ctx.clearRect(0,0,w,h);
-    const arr=chartSeries().filter(p=>Number.isFinite(p[key]));
-    if(!arr.length){ctx.fillStyle='#6b84a2';ctx.font='12px Segoe UI, sans-serif';ctx.textAlign='center';ctx.fillText('Chart begins when live readings arrive',w/2,h/2);return;}
-    const left=50,right=12,top=12,bottom=27,gWidth=w-left-right,gHeight=h-top-bottom;
-    const values=arr.map(p=>p[key]),lo=Math.min(...values),hi=Math.max(...values);
-    const padding=Math.max((hi-lo)*.3,Math.max(Math.abs(hi),1)*.035);
-    const min=lo-padding,max=hi+padding,span=Math.max(max-min,.00001);
-    ctx.font='10px Segoe UI, sans-serif';ctx.textAlign='left';ctx.fillStyle='#839ab7';
-    for(let i=0;i<4;i++){
-      const y=top+gHeight*i/3;
-      timeGrid(ctx,left,y,gWidth);
-      ctx.fillText((max-span*i/3).toFixed(2),3,y+3);
-    }
-    const duration=arr[arr.length-1].timestamp-arr[0].timestamp;
-    const pointAt=(p,i)=>({x:left+(duration>0?(p.timestamp-arr[0].timestamp)/duration:i/Math.max(1,arr.length-1))*gWidth,y:top+(max-p[key])/span*gHeight});
-    const pts=arr.map(pointAt);
-    const last=pts[pts.length-1];
-    // Line for real measured time points only; single reading is a single dot, not a fabricated trend.
-    if(pts.length>1){
-      const endIndex=Math.max(1,Math.ceil((pts.length-1)*progress));
-      const gradient=ctx.createLinearGradient(0,top,0,top+gHeight);gradient.addColorStop(0,color+'33');gradient.addColorStop(1,color+'03');
-      ctx.beginPath();ctx.moveTo(pts[0].x,top+gHeight);
-      ctx.lineTo(pts[0].x,pts[0].y);
-      for(let i=1;i<=endIndex;i++)ctx.lineTo(pts[i].x,pts[i].y);
-      ctx.lineTo(pts[endIndex].x,top+gHeight);ctx.closePath();ctx.fillStyle=gradient;ctx.fill();
-      ctx.beginPath();ctx.moveTo(pts[0].x,pts[0].y);
-      for(let i=1;i<=endIndex;i++)ctx.lineTo(pts[i].x,pts[i].y);
-      ctx.lineWidth=2.5;ctx.lineJoin='round';ctx.strokeStyle=color;ctx.shadowColor=color+'40';ctx.shadowBlur=10;ctx.stroke();ctx.shadowBlur=0;
-    }
-    const shown=pts.length>1?pts[Math.max(1,Math.ceil((pts.length-1)*progress))]:last;
-    ctx.beginPath();ctx.arc(shown.x,shown.y,4,0,Math.PI*2);ctx.fillStyle=color;ctx.fill();
-    ctx.strokeStyle='#142237';ctx.lineWidth=2;ctx.stroke();
-    ctx.textAlign='left';ctx.fillStyle='#7791af';ctx.font='10px Segoe UI, sans-serif';
-    ctx.fillText(toTime(arr[0].timestamp),left,h-8);
-    ctx.textAlign='right';ctx.fillText(toTime(arr[arr.length-1].timestamp),w-right,h-8);
-  }
-  function renderCharts(progress=1){for(const [key,id,label,unit,color] of keys)drawChart(key,id,label,unit,color,progress);}
-  function animateCharts(){
-    if(window.matchMedia('(prefers-reduced-motion: reduce)').matches){renderCharts();return;}
-    if(graphAnim!==null)cancelAnimationFrame(graphAnim);
-    graphAnimStart=performance.now();
-    const step=now=>{const t=Math.min(1,(now-graphAnimStart)/650);renderCharts(1-Math.pow(1-t,3));graphAnim=t<1?requestAnimationFrame(step):null;};
-    graphAnim=requestAnimationFrame(step);
-  }
-  function setButtons(){
-    $('start').disabled=running&&!simulation;
-    $('stop').disabled=!running||simulation;
-    $('simulate').textContent=simulation?'↺ SIMULATE RECOVERY':'⚠ SIMULATE FAULT';
-    $('resume').hidden=!simulation;
-  }
-  function restore(){
-    simulation=false;running=true;latest=realLatest;
-    $('modeExplanation').textContent='Live cloud telemetry from ESP32 → Java RMI → Firebase';
-    $('hardwareNote').textContent='Hardware-side operating status';
-    $('aiNote').textContent='Classification calculated locally by Java';
-    if(latest)display(latest);
-    else{classify($('hardware'),'UNKNOWN');classify($('ai'),'UNKNOWN');}
-    note('Returned to live cloud view. Awaiting fresh verified data.','info');
-    renderCharts();updateState();setButtons();poll();
-  }
-  function simulate(){
-    if(!simulation){simulation=true;simulationFault=true;}else{simulationFault=!simulationFault;}
-    const now=Date.now(),fault=simulationFault;
-    latest={timestamp:now,temperature:fault?46:28.4,voltage:fault?2.6:3.29,current:fault?1:6.1,power:fault?2.6:20,status:fault?'ABNORMAL':'NORMAL',aiStatus:'UNKNOWN'};
-    display(latest);
-    classify($('hardware'),fault?'SIMULATED ABNORMAL':'NORMAL');
-    classify($('ai'),'UNKNOWN');
-    $('aiNote').textContent='No Weka AI inference performed in this browser simulation';
-    $('hardwareNote').textContent='DISPLAY TEST ONLY — not an ESP32 sensor event';
-    $('modeExplanation').textContent='LOCAL PRESENTATION SIMULATION ONLY — Firebase, Java, hardware and email are unaffected';
-    note('SIMULATION ONLY: This does not send fault/recovery emails or change the Java application. Click RETURN TO LIVE to resume.', 'warn');
-    renderCharts();updateState();setButtons();
-  }
-  function openHistory(){
-    $('historyRows').textContent='';
-    const frag=document.createDocumentFragment();
-    const rows=history.slice().reverse();
-    if(!rows.length){const tr=document.createElement('tr');const td=document.createElement('td');td.colSpan=7;td.textContent='No verified readings saved in this browser yet.';tr.append(td);frag.append(tr);}
-    for(const d of rows){const tr=document.createElement('tr');const vals=[new Date(d.timestamp).toLocaleString(),...keys.map(([key])=>num(d[key])),d.status,d.aiStatus||'UNKNOWN'];for(const v of vals){const td=document.createElement('td');td.textContent=v;tr.append(td);}frag.append(tr);}
-    $('historyRows').append(frag);$('historyCount').textContent=history.length+' verified browser readings';$('historyDialog').showModal();
-  }
-  function exportCSV(){
-    const head=['Timestamp','Temperature_C','Voltage_V','Current_mA','Power_mW','Hardware_Status','AI_Status'];
-    const rows=history.map(d=>[new Date(d.timestamp).toISOString(),d.temperature,d.voltage,d.current,d.power,d.status,d.aiStatus||'UNKNOWN']);
-    const csv=[head,...rows].map(row=>row.map(v=>'"'+String(v).replace(/"/g,'""')+'"').join(',')).join('\r\n');
-    const blob=new Blob([csv],{type:'text/csv;charset=utf-8'}),url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download='EVHealthGuardian_BrowserHistory.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),3000);
-  }
-  $('start').addEventListener('click',()=>{running=true;simulation=false;latest=realLatest;note('Live cloud view started. Java Dashboard and CloudPublisher must already be running on the laptop.','info');setButtons();updateState();poll();});
-  $('stop').addEventListener('click',()=>{running=false;note('Website live view paused. This does not stop the Java server or email monitoring.','info');setButtons();updateState();});
-  $('simulate').addEventListener('click',simulate);
-  $('resume').addEventListener('click',restore);
-  $('history').addEventListener('click',openHistory);
-  $('closeHistory').addEventListener('click',()=>$('historyDialog').close());
-  $('exportCsv').addEventListener('click',exportCSV);
-  $('historyDialog').addEventListener('click',event=>{if(event.target===$('historyDialog'))$('historyDialog').close();});
-  window.addEventListener('resize',renderCharts);
-  for(const id of ['.metric','.chart-card','.status-card'])document.querySelectorAll(id).forEach((el,i)=>{el.classList.add('fade-up');el.style.animationDelay=(i*0.06)+'s';});
-  renderCharts();setButtons();updateState();
-  if(history.length){note('Saved graph history loaded from this browser. New measurements appear when the cloud publisher is running.','info');renderCharts();}
-  poll();setInterval(poll,2500);setInterval(updateState,1000);
+    historyLoaded=true;
+  }catch(e){/* Bootstrap retry on next poll; charts still show fresh data */}
+ }
+ async function poll(){if(mode!=='cloud')return;await hydrateHistory();
+  try{
+   const [d,s,simulation]=await Promise.all([get('/latest'),get('/control/state'),get('/simulation')]);
+   cloudAt=Date.now();applyControlState(s);
+   sim=simulation&&simulation.active?simulation:null;el('simulate').textContent=sim?.active?'SIMULATE RECOVERY':'SIMULATE FAULT';
+   if(sim){render(sim.reading,{simulated:true});el('source').textContent='Source: SIMULATION — clearly labeled, real sensors unchanged';}
+   else if(d&&Number.isFinite(Number(d.timestamp))){render(d);el('source').textContent='Source: Java RMI / Firebase live sensors';}
+   else note('No sensor data uploaded yet. Run Java WebAgent and start monitoring.');
+  }catch(e){note('Cloud connection: '+e.message);connection(false,false)}
+ }
+ async function command(action){if(!authenticated()){el('loginDialog').showModal();note('Operator sign-in required to control the Java server');return;}
+  if(mode!=='cloud'){note('Switch to LIVE CLOUD to use remote Java controls');return;}
+  if(action==='SIM_FAULT'&&!confirm('Send a clearly labeled SIMULATED FAULT email? Real ESP32 readings are not changed.'))return;
+  const id=crypto.randomUUID();lastCmd=id;
+  try{await put('/control/request',{id,action,at:Date.now()});note('Sent '+action+' request to Java WebAgent; awaiting acknowledgement.');}
+  catch(e){note('Control request failed: '+e.message);lastCmd='';}
+ }
+ el('start').onclick=()=>command('START');el('stop').onclick=()=>command('STOP');
+ el('simulate').onclick=()=>command(sim?.active?'SIM_RECOVER':'SIM_FAULT');
+ function setMode(m){mode=m;history=[];draw();if(m==='cloud'){note('Live cloud monitoring selected. Java WebAgent must run locally.');poll();}else note('Direct USB: hardware only. Java AI/email unavailable. Stop Java WebAgent monitoring before connecting USB.');}
+ el('cloud').onclick=async()=>{if(usbActive)await disconnectUsb();setMode('cloud')};
+ el('signIn').onclick=()=>el('loginDialog').showModal();el('cancelLogin').onclick=()=>el('loginDialog').close();
+ el('loginForm').onsubmit=async e=>{e.preventDefault();const key=el('apiKey').value.trim(),email=el('email').value.trim(),pass=el('password').value;
+  try{const r=await fetch('https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key='+encodeURIComponent(key),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email,password:pass,returnSecureToken:true})});
+   const d=await r.json();if(!r.ok)throw Error(d?.error?.message||'Authentication failed');token=d.idToken;apiKey=key;operatorEmail=email;expiresAt=Date.now()+Number(d.expiresIn||3600)*1000;el('password').value='';el('loginDialog').close();el('signIn').hidden=true;el('signOut').hidden=false;note('Operator authenticated. Java WebAgent must be running to execute requests.');
+  }catch(err){note('Operator login failed: '+err.message)}
+ };
+ el('signOut').onclick=()=>{token=null;expiresAt=0;el('signIn').hidden=false;el('signOut').hidden=true;note('Operator signed out');};
+ el('history').onclick=async()=>{
+  el('historyDialog').showModal();el('historyRows').textContent='';
+  try{const data=await get('/history');const rows=Object.values(data||{}).filter(x=>x&&x.timestamp).sort((a,b)=>b.timestamp-a.timestamp).slice(0,100);window.evHistory=rows;for(const d of rows){const tr=document.createElement('tr');const vals=[new Date(d.timestamp).toLocaleString(),...metrics.map(k=>Number(d[k]).toFixed(2)),d.status,d.aiStatus];for(const v of vals){const td=document.createElement('td');td.textContent=v;tr.append(td);}el('historyRows').append(tr);}if(!rows.length)note('No cloud history yet; local SQLite history remains on laptop.');}
+  catch(err){note('History error: '+err.message);}
+ };
+ el('closeHistory').onclick=()=>el('historyDialog').close();
+ el('exportCsv').onclick=()=>{const rows=window.evHistory||[];const keys=['timestamp',...metrics,'status','aiStatus'];const content=[keys.join(','),...rows.map(d=>keys.map(k=>JSON.stringify(d[k]??'')).join(','))].join('\r\n');const blob=new Blob([content],{type:'text/csv'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='EV-Health-Guardian-History.csv';a.click();URL.revokeObjectURL(a.href)};
+ async function disconnectUsb(){usbActive=false;try{await reader?.cancel()}catch(e){}el('disconnectUsb').hidden=true;el('connectUsb').hidden=false;}
+ el('disconnectUsb').onclick=async()=>{await disconnectUsb();note('USB disconnected; choose Live Cloud for Java AI and emails');};
+ el('connectUsb').onclick=async()=>{
+  if(!navigator.serial){note('Direct USB requires desktop Chrome or Edge over HTTPS');return;}
+  try{const selected=await navigator.serial.requestPort();await selected.open({baudRate:115200});port=selected;usbActive=true;buf='';el('connectUsb').hidden=true;el('disconnectUsb').hidden=false;setMode('usb');reader=port.readable.getReader();
+   while(usbActive){const {done,value}=await reader.read();if(done)break;buf+=new TextDecoder().decode(value);if(buf.length>10000)buf=buf.slice(-5000);let i;while((i=buf.indexOf('\n'))>=0){const line=buf.slice(0,i).trim();buf=buf.slice(i+1);const p=line.split(',').map(s=>s.trim());if(p.length!==5||!['NORMAL','ABNORMAL'].includes(p[4]))continue;const n=p.slice(0,4).map(Number);if(n.some(x=>!Number.isFinite(x)))continue;render({temperature:n[0],voltage:n[1],current:n[2],power:n[3],status:p[4],aiStatus:'UNAVAILABLE',timestamp:Date.now()},{usb:true});el('source').textContent='Source: Direct USB | NO JAVA AI / EMAIL';}}}
+  catch(e){note('USB connection error: '+e.message+' · close Java Dashboard/WebAgent and Serial Monitor first')}
+  finally{usbActive=false;try{reader?.releaseLock()}catch(e){}reader=null;try{await port?.close()}catch(e){}port=null;el('connectUsb').hidden=false;el('disconnectUsb').hidden=true;}
+ };
+ setInterval(poll,3000);setInterval(()=>{
+  if(latest&&mode==='cloud'&&!sim?.active){const age=Date.now()-latest.timestamp;if(age>12000){connection(false,false);el('alert').className='alert';el('alert').textContent='STALE: last sensor update '+Math.floor(age/1000)+' seconds ago. Last values shown are historical, not live.';}}
+  if(token&&!authenticated()){token=null;note('Operator session expired. Please sign in again.');el('signIn').hidden=false;el('signOut').hidden=true;}
+ },1000);window.addEventListener('resize',draw);draw();poll();
 })();
