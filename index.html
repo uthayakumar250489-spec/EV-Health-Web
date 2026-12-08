@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0b1220">
+<title>EV Health Guardian | Live Monitoring</title>
+<link rel="stylesheet" href="./style.css">
+</head>
+<body>
+<main class="shell">
+ <header class="top">
+  <div class="identity"><div class="logo">ϟ</div><div><div class="eyebrow">ESP32 · JAVA RMI · EDGE AI</div><h1>EV Health Guardian</h1><p>Intelligent charging station health monitoring</p></div></div>
+  <div class="connection"><span id="connectionDot" class="dot offline"></span><strong id="connection">CONNECTING</strong><small id="updated">Awaiting fresh readings</small></div>
+ </header>
+ <section class="toolbar" aria-label="Data source controls">
+  <div><div class="eyebrow">MONITORING SOURCE</div><p id="modeDescription">Cloud monitoring: ESP32 → Java → Firebase → Website</p></div>
+  <div class="actions"><button id="cloudMode" class="action selected" type="button">☁ Live Cloud</button><button id="connectUsb" class="action" type="button">🔌 Connect ESP32 USB</button><button id="disconnectUsb" class="action" type="button" disabled>Disconnect USB</button></div>
+ </section>
+ <div class="notice" id="notice">Checking Firebase for new readings...</div>
+ <section class="overview"><div class="tag">STATION <b>EV-001</b></div><div class="tag">SOURCE <b id="source">CLOUD / JAVA RMI</b></div><div class="tag">DATA <b id="age">—</b></div></section>
+ <section class="metrics" aria-label="Live measurements">
+  <article class="metric orange"><div class="metric-label">🌡 Temperature</div><div class="metric-val"><span id="temperature">—</span><small>°C</small></div><div class="hint">DS18B20 sensor</div></article>
+  <article class="metric blue"><div class="metric-label">ϟ Voltage</div><div class="metric-val"><span id="voltage">—</span><small>V</small></div><div class="hint">INA219 sensor</div></article>
+  <article class="metric purple"><div class="metric-label">↝ Current</div><div class="metric-val"><span id="current">—</span><small>mA</small></div><div class="hint">INA219 sensor</div></article>
+  <article class="metric green"><div class="metric-label">▣ Power</div><div class="metric-val"><span id="power">—</span><small>mW</small></div><div class="hint">Measured load power</div></article>
+ </section>
+ <section class="statuses"><article class="panel"><div class="panel-kicker">ESP32 HARDWARE STATUS</div><div class="status" id="hardware">UNKNOWN</div><p>Actual ESP32 classification</p></article><article class="panel"><div class="panel-kicker">WEKA RANDOM FOREST AI</div><div class="status" id="ai">UNKNOWN</div><p id="aiDescription">AI result from local Java model via Firebase</p></article></section>
+ <section class="charts"><article class="panel chart-panel"><div class="panel-head"><h2>Temperature trend</h2><strong class="orange-text" id="tempLatest">—</strong></div><canvas id="temperatureChart" aria-label="Temperature chart"></canvas></article><article class="panel chart-panel"><div class="panel-head"><h2>Voltage trend</h2><strong class="blue-text" id="voltageLatest">—</strong></div><canvas id="voltageChart" aria-label="Voltage chart"></canvas></article><article class="panel chart-panel"><div class="panel-head"><h2>Current trend</h2><strong class="purple-text" id="currentLatest">—</strong></div><canvas id="currentChart" aria-label="Current chart"></canvas></article><article class="panel chart-panel"><div class="panel-head"><h2>Power trend</h2><strong class="green-text" id="powerLatest">—</strong></div><canvas id="powerChart" aria-label="Power chart"></canvas></article></section>
+ <section id="alert" class="alert muted" role="status">Awaiting live sensor data.</section>
+ <footer><span>Low-voltage educational prototype · Not a certified EV charger safety system</span><span>Cloud viewers are read-only; direct USB readings stay in this browser</span></footer>
+</main>
+<script src="./config.js"></script><script src="./app.js" defer></script>
+</body></html>
